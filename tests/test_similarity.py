@@ -66,6 +66,15 @@ def test_location_alias_and_city_only_address() -> None:
     assert features.legal_form == Comparison.CONFLICT
 
 
+def test_city_alias_uses_other_jurisdiction_only_when_one_is_missing() -> None:
+    abbreviated = record("Acme", "", "DUS")
+    spelled_out = record("Acme", "DE", "Dusseldorf")
+    assert compare_records(abbreviated, spelled_out).city is Comparison.AGREEMENT
+    assert compare_records(spelled_out, abbreviated).jurisdiction is Comparison.UNKNOWN
+    assert compare_records(record("Acme", "NL", "DUS"), spelled_out).city is Comparison.CONFLICT
+    assert compare_records(abbreviated, record("Acme", "", "Dusseldorf")).city is Comparison.CONFLICT
+
+
 def test_features_preserve_conflicts_for_same_name_csv_candidate(tmp_path: Path) -> None:
     a, b = tmp_path / "a.csv", tmp_path / "b.csv"
     header = "record_id,name,jurisdiction,city,address_line,incorporated,registry_ref\n"

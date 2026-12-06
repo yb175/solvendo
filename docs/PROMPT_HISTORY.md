@@ -312,3 +312,200 @@ python3 scripts/verify_matches.py matches.csv dataset/sample_key.csv
 **Verified:** All 71 tests passed. In a fresh Linux container with networking disabled and one CPU available, the submission installed from the bundled wheel and processed both full registers in **52.62 seconds**, below the 90-second limit. The runtime container had no sample key.
 
 The separate verifier reproduced **99.62% precision** and **80.35% recall** on the supplied sample. See [offline setup](SETUP.md) and [validation results](docs/09-validation.md). Matching rules were unchanged; unseen accuracy remains unverified. No PR was opened.
+
+## User
+
+Our current baseline has 99.62% precision, 80.35% recall, and 88.96% F1.
+
+Before modifying the matching logic, I want to understand why we missed 324 genuine matches.
+
+Analyse the false negatives and determine:
+
+- How many were never retrieved during candidate search?
+- How many were retrieved but rejected during classification?
+- Which indexes successfully retrieved the genuine matches?
+- Whether the posting limit of 150 is causing missed candidates.
+- Which comparison features, rules, or thresholds caused genuine candidates to be rejected.
+- Common patterns among the missed matches.
+
+Also analyse all five false positives.
+
+Provide actual statistics and representative examples. Include candidate recall, candidate counts, and execution time.
+
+Do not modify the matching logic yet. First explain the findings and recommend improvements based on evidence.
+
+## Assistant
+
+I’ll trace the 324 missed pairs through the current indexes and classifier, then inspect all five false positives. I’ll keep the production logic unchanged and measure proposed changes as counterfactuals only.
+
+## Analysis correction
+
+The first temporary diagnostic printed its counts but then failed because it had a stray trailing `PY` line. I removed that line and reran the diagnostic successfully. A separate replay confirmed that its decisions matched the submission exactly on the labeled A rows.
+
+## Assistant
+
+**Classification accounts for most of the recall loss.** Of the 324 missed labeled matches, **72 were never retrieved** and **252 were retrieved but rejected**. The full breakdown, representative pairs, and all five false-positive traces are in [docs/10-baseline-error-analysis.md](docs/10-baseline-error-analysis.md).
+
+### Where the matches were lost
+
+Candidate recall was **95.63%** (1,577 of 1,649). The indexes overlap: distinctive tokens retrieved 1,527 labeled pairs, exact name 1,263, trigrams 650, and metadata 534. Tokens uniquely retrieved 109, metadata 39, and trigrams 8. Exact name had no unique hits on this sample.
+
+The **150-posting limit** accounts for 27 of the 72 retrieval misses, but only **five** would pass the current classifier if retrieved. Raising the limit to 500 increased the candidate count from **6.07 million to 14.77 million** for only **two** additional labeled matches under the unchanged classifier. I would not raise it globally.
+
+| Why the classifier rejected a retrieved match | Pairs |
+|---|---:|
+| Name score below 0.82 or unavailable; no other rule accepted | 100 |
+| Name score 0.82–<0.92 without an exact address | 71 |
+| Exact name blocked by a city conflict | 42 |
+| Name score ≥0.92 without the required city or date support | 23 |
+| Legal-form veto | 16 |
+| Jurisdiction or date veto | 0 |
+
+### False positives and what to try first
+
+**All five false positives came from the exact-name fallback**, not from fuzzy thresholds. Two extras had identical comparison features to the correctly labeled alternative. In another case, the fallback accepted a candidate with a blank city but rejected the labeled candidate because `Manchester` and `MAN` were treated as conflicting. Requiring city, address, or date agreement across the board would remove all five extras **but also lose 269 correct predictions**.
+
+**Start with city normalization.** In **41 of the 42** exact-name city conflicts, one side had a three-letter prefix of the other city, such as `TOU`/`Toulouse`. Test reviewed aliases rather than ignoring city conflicts. Next, test narrow name and suffix changes: a trial rule requiring name similarity ≥0.95, jurisdiction and legal-form agreement, and no city or address conflict recovered **14 labeled pairs with no additional false positives observed** on the existing candidates. That result needs validation on untouched labels.
+
+The baseline had **121 median / 145 p95 / 412 maximum** candidates per A row. Index build took **0.69 s** and retrieval plus metric collection **1.74 s** on one core. A fresh local run took **42.30 s** end to end and reproduced `matches.csv` byte for byte; the prior pinned offline container run took **52.62 s**. No matching logic was changed.
+
+## User
+
+Based on the baseline error analysis, improve the matching logic to recover more genuine matches without introducing too many false positives.
+
+Focus on city abbreviations, legal-form normalization, overly strict classification rules, and missing supporting fields. Keep all four indexes and avoid increasing the posting limit globally.
+
+Make changes incrementally, compare the results against the baseline, and retain changes that improve F1. Ensure the solution runs within 90 seconds on a single CPU core.
+
+Add regression tests and document the improvements, failed experiments, and final metrics. Explain important changes using simple pseudocode.
+
+## Assistant
+
+I’ll test city normalization, legal-form normalization, and classification changes separately against the labeled sample. I’ll keep all four indexes and the 150-posting limit, then benchmark the retained changes on one core with networking disabled.
+
+## Verification corrections
+
+The first temporary baseline replay printed the expected metrics but exited on a stray trailing `PY` line. I removed it before measuring changes. Ruff later flagged import sorting, a month-table literal, and an implicit subprocess check in the touched files; I fixed those and reran Ruff and pytest successfully.
+
+## Assistant
+
+**F1 rose from 88.96% to 91.84% on the labeled sample.** The updated matcher recovered **81 more labeled matches** without losing any baseline true positives, at the cost of **two additional false positives**.
+
+| Sample-key metric | Baseline | Updated |
+|---|---:|---:|
+| Precision | 99.62% | 99.50% |
+| Recall | 80.35% | 85.26% |
+| F1 | 88.96% | 91.84% |
+| Missed labeled matches | 324 | 243 |
+
+The biggest gain came from normalizing reviewed city aliases such as `MAN` → `Manchester`. I also repaired a narrow class of misplaced addresses and normalized country-specific legal suffixes. The new classification rule requires agreeing jurisdiction and legal form and no city or address conflict: it accepts a name score of **0.86 with city or date support**, but requires **0.95 without it**. All four indexes and the **150-posting limit** are unchanged.
+
+**Verified:** All 84 tests passed. The full offline run finished in **38.38 seconds on one CPU core** and produced [matches.csv](matches.csv) with 27,440 unique pairs. [The experiment report](docs/11-matching-improvements.md) includes pseudocode, stage-by-stage metrics, and rejected alternatives—including a lower threshold that raised sample F1 but more than doubled false positives relative to the final rule.
+
+The sample guided these changes, so the gains are not an independent estimate of unseen accuracy.
+
+## User
+
+explain approach in detail
+
+## Assistant
+
+The approach separates **finding plausible candidates** from **deciding which pairs match**. That distinction matters: the baseline missed 72 labeled pairs before scoring and rejected another 252 after retrieval. The latest changes focus on the larger problem—how we interpret and use the evidence—without broadening the search indiscriminately.
+
+### 1. Normalize the records without changing the source data
+
+[`normalization.py`](reconciler/normalization.py) keeps the raw record and creates comparison-ready fields:
+
+- **Name:** `Aster Marine P Ltd` in India becomes full name `aster marine private limited`, core name `aster marine`, and legal form `private limited`. Keeping all three lets us compare the company name without throwing away the suffix. `P Ltd` is not expanded this way everywhere; the alias is scoped to India.
+- **City and address:** Expand reviewed, country-specific codes such as `EDI` → `Edinburgh`. If only one record has a country, we can use it to interpret the other record’s city code during comparison, but we **do not** fill in the missing country. A numbered address in the city field can also be recovered when the address is blank and the trailing locality is known for that country.
+- **Dates:** Keep year-only values at year precision and retain both valid interpretations of ambiguous slash dates. `2001` and `2001-12-31` are compatible; they are not two identical full dates.
+
+### 2. Use four indexes to decide which pairs to score
+
+[`indexing.py`](reconciler/indexing.py) builds indexes over register B for **exact full/core names**, **core-name tokens**, **character trigrams**, and **metadata** (exact address or the complete country/city/year tuple). For each A row, it unions and deduplicates all four results. An exact-name hit does not stop the search: a second genuine match might come from a different path.
+
+The 150 limit applies to an **individual token or trigram posting list**, not to the total candidates per A row. Exact-name and metadata lookups are not capped this way. On the full inputs this produced about **6.09 million pairs to score**, rather than **2.5 billion** all-to-all comparisons.
+
+### 3. Score the evidence, then apply rules in order
+
+[`similarity.py`](reconciler/similarity.py) computes a full-name ratio, core-name Levenshtein similarity, and a token-sort score. The token-sort score is less sensitive to word order. These are **similarity measures, not probabilities**. Structured fields separately report agreement, compatibility, conflict, or unknown. An unknown field is neither corroboration nor a contradiction.
+
+[`matcher.py`](reconciler/matcher.py) uses the better of the core-name and token-sort scores as `name_score`. It does **not** calculate a weighted average:
+
+```text
+If jurisdiction or incorporation conflicts: reject.
+If address agrees and (date supports or name_score ≥ 0.82): accept.
+If legal form conflicts: reject.
+If name_score ≥ 0.92 and (city agrees or date supports): accept.
+If city or address conflicts: reject the remaining pair.
+If the normalized full name is exact: accept.
+
+Otherwise, require agreement on both jurisdiction and legal form:
+    With city or date support: accept if name_score ≥ 0.86.
+    Without either:          accept if name_score ≥ 0.95.
+Reject if none of these rules applies.
+```
+
+Order matters. For example, a city conflict blocks the exact-name fallback and the new guarded branch, but it does not undo an earlier acceptance based on exact address and compatible date. The matcher decides each pair independently, so an A record can have zero, one, or several matches.
+
+### Worked example: why the new rules recover a link
+
+`A001559` records **Yashwan & Co Industries Plc** in `Edinburgh`; `B036039` records **Yashwan & Co Inds. plc** in `EDI`. They agree on `GB` and `plc`, but do not have comparable dates or two populated addresses. The measured name score is **0.864**.
+
+- **Before:** The cities appeared to conflict, the names were not exact, and 0.864 was below the 0.92 city/date threshold. The pair was rejected.
+- **Now:** `EDI` normalizes to `Edinburgh`. With country and legal form agreeing, city support present, and no address conflict, **0.864 clears the guarded 0.86 threshold**. Without the city agreement, the pair would still need 0.95.
+
+That is the central trade-off: **allow a weaker name match only when other fields support it; require a stronger name when those fields are missing.** On the inspected sample, the changes recovered 81 labeled matches with two additional false positives. The [experiment report](docs/11-matching-improvements.md) shows why we rejected broader rules, including accepting an address alone. These gains are measured on the sample used to guide the changes, not on unseen labels.
+
+## User
+
+retry
+
+## Assistant
+
+The approach separates **finding plausible candidates** from **deciding which pairs match**. That distinction matters: the baseline missed 72 labeled pairs before scoring and rejected another 252 after retrieval. The latest changes focus on the larger problem—how we interpret and use the evidence—without broadening the search indiscriminately.
+
+### 1. Normalize the records without changing the source data
+
+[`normalization.py`](reconciler/normalization.py) keeps the raw record and creates comparison-ready fields:
+
+- **Name:** `Aster Marine P Ltd` in India becomes full name `aster marine private limited`, core name `aster marine`, and legal form `private limited`. Keeping all three lets us compare the company name without throwing away the suffix. `P Ltd` is not expanded this way everywhere; the alias is scoped to India.
+- **City and address:** Expand reviewed, country-specific codes such as `EDI` → `Edinburgh`. If only one record has a country, we can use it to interpret the other record’s city code during comparison, but we **do not** fill in the missing country. A numbered address in the city field can also be recovered when the address is blank and the trailing locality is known for that country.
+- **Dates:** Keep year-only values at year precision and retain both valid interpretations of ambiguous slash dates. `2001` and `2001-12-31` are compatible; they are not two identical full dates.
+
+### 2. Use four indexes to decide which pairs to score
+
+[`indexing.py`](reconciler/indexing.py) builds indexes over register B for **exact full/core names**, **core-name tokens**, **character trigrams**, and **metadata** (exact address or the complete country/city/year tuple). For each A row, it unions and deduplicates all four results. An exact-name hit does not stop the search: a second genuine match might come from a different path.
+
+The 150 limit applies to an **individual token or trigram posting list**, not to the total candidates per A row. Exact-name and metadata lookups are not capped this way. On the full inputs this produced about **6.09 million pairs to score**, rather than **2.5 billion** all-to-all comparisons.
+
+### 3. Score the evidence, then apply rules in order
+
+[`similarity.py`](reconciler/similarity.py) computes a full-name ratio, core-name Levenshtein similarity, and a token-sort score. The token-sort score is less sensitive to word order. These are **similarity measures, not probabilities**. Structured fields separately report agreement, compatibility, conflict, or unknown. An unknown field is neither corroboration nor a contradiction.
+
+[`matcher.py`](reconciler/matcher.py) uses the better of the core-name and token-sort scores as `name_score`. It does **not** calculate a weighted average:
+
+```text
+If jurisdiction or incorporation conflicts: reject.
+If address agrees and (date supports or name_score ≥ 0.82): accept.
+If legal form conflicts: reject.
+If name_score ≥ 0.92 and (city agrees or date supports): accept.
+If city or address conflicts: reject the remaining pair.
+If the normalized full name is exact: accept.
+
+Otherwise, require agreement on both jurisdiction and legal form:
+    With city or date support: accept if name_score ≥ 0.86.
+    Without either:          accept if name_score ≥ 0.95.
+Reject if none of these rules applies.
+```
+
+Order matters. For example, a city conflict blocks the exact-name fallback and the new guarded branch, but it does not undo an earlier acceptance based on exact address and compatible date. The matcher decides each pair independently, so an A record can have zero, one, or several matches.
+
+### Worked example: why the new rules recover a link
+
+`A001559` records **Yashwan & Co Industries Plc** in `Edinburgh`; `B036039` records **Yashwan & Co Inds. plc** in `EDI`. They agree on `GB` and `plc`, but do not have comparable dates or two populated addresses. The measured name score is **0.864**.
+
+- **Before:** The cities appeared to conflict, the names were not exact, and 0.864 was below the 0.92 city/date threshold. The pair was rejected.
+- **Now:** `EDI` normalizes to `Edinburgh`. With country and legal form agreeing, city support present, and no address conflict, **0.864 clears the guarded 0.86 threshold**. Without the city agreement, the pair would still need 0.95.
+
+That is the central trade-off: **allow a weaker name match only when other fields support it; require a stronger name when those fields are missing.** On the inspected sample, the changes recovered 81 labeled matches with two additional false positives. The [experiment report](docs/11-matching-improvements.md) shows why we rejected broader rules, including accepting an address alone. These gains are measured on the sample used to guide the changes, not on unseen labels.

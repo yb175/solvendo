@@ -65,6 +65,41 @@ def test_does_not_guess_city_alias_without_valid_jurisdiction() -> None:
     assert (result.jurisdiction, result.city) == (None, "kol")
 
 
+@pytest.mark.parametrize(
+    ("country", "city", "expected"),
+    [("FR", "TOU", "toulouse"), ("NL", "AMS", "amsterdam"),
+     ("GB", "MAN", "manchester"), ("US", "MAN", "man"), ("", "MAN", "man")],
+)
+def test_reviewed_city_aliases_are_country_scoped(country: str, city: str, expected: str) -> None:
+    raw = RawRecord("A000001", "", country, city, "", "", "")
+    assert normalize_record(raw).city == expected
+
+
+@pytest.mark.parametrize(
+    ("country", "name", "core", "form"),
+    [("IN", "Aster P. Ltd", "aster", "private limited"),
+     ("SG", "Aster Pet. Ltd.", "aster", "pte ltd"),
+     ("GB", "Aster Pet Ltd", "aster pet", "limited"),
+     ("", "Aster P Ltd", "aster p", "limited")],
+)
+def test_local_legal_suffixes_preserve_other_country_names(
+    country: str, name: str, core: str, form: str
+) -> None:
+    raw = RawRecord("A000001", name, country, "", "", "", "")
+    result = normalize_record(raw)
+    assert (result.core_name, result.legal_form) == (core, form)
+    assert result.raw.name == name
+
+
+def test_recovers_address_inside_city_only_when_locality_is_known() -> None:
+    known = RawRecord("A000001", "", "IN", "217 Trade Centre, Bengaluru", "", "", "")
+    unknown = RawRecord("A000002", "", "IN", "217 Trade Centre, Other City", "", "", "")
+    result = normalize_record(known)
+    assert (result.city, result.address) == ("bengaluru", "217 trade centre bengaluru")
+    assert result.raw.city == "217 Trade Centre, Bengaluru"
+    assert normalize_record(unknown).address is None
+
+
 def test_normalizes_a_record_loaded_from_csv(tmp_path: Path) -> None:
     source = tmp_path / "register_a.csv"
     source.write_text(

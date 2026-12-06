@@ -1,8 +1,8 @@
 import csv
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -36,6 +36,26 @@ def test_match_rule(a: NormalizedRecord, b: NormalizedRecord, expected: bool) ->
     assert is_match(compare_records(a, b)) is expected
 
 
+def test_strong_typo_needs_country_and_legal_agreement_when_other_fields_are_missing() -> None:
+    a = record("Aster International Metals Ltd", "GB")
+    typo = "Aster Internatonal Metals Limited"
+    assert is_match(compare_records(a, record(typo, "GB")))
+    assert not is_match(compare_records(a, record(typo)))
+    assert not is_match(compare_records(a, record(typo, "DE")))
+    assert not is_match(compare_records(a, record("Aster Internatonal Metals LLC", "GB")))
+
+
+def test_moderate_name_requires_location_or_date_and_no_location_conflict() -> None:
+    a = record("Acme Fasteners Ltd", "GB", "London", date="1999")
+    typo = "Acme Fastns Ltd"
+    assert is_match(compare_records(a, record(typo, "GB", "London")))
+    assert is_match(compare_records(a, record(typo, "GB", date="1999-06-01")))
+    assert not is_match(compare_records(a, record(typo, "GB")))
+    assert not is_match(compare_records(a, record(typo, "GB", "Leeds", date="1999")))
+    assert not is_match(compare_records(a, record(typo, "GB", "London", date="2000")))
+    assert not is_match(compare_records(a, record("Acme Diamant Ltd", "GB", "London")))
+
+
 def test_submission_command(tmp_path: Path) -> None:
     run = Path(__file__).resolve().parents[1] / "run.sh"
     env = {**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"}
@@ -43,23 +63,27 @@ def test_submission_command(tmp_path: Path) -> None:
     a, b, out = (tmp_path / filename for filename in ("a.csv", "b.csv", "matches.csv"))
     a.write_text(
         header + "A000001,Acme Limited,GB,London,9 Wharf,2001,\n"
-        "A000002,Zephyr,GB,London,,2001,\n",
+        "A000002,Zephyr,GB,London,,2001,\n"
+        "A000003,Aster Marine P Ltd,IN,BEN,,,\n",
         encoding="utf-8",
     )
     b.write_text(
         header + "B000001,Acme Ltd,GB,London,9 Wharf,2001-12-31,\n"
         "B000002,ACME LIMITED,GB,London,,,\n"
-        "B000003,Acme Ltd,DE,Berlin,,2012,\n",
+        "B000003,Acme Ltd,DE,Berlin,,2012,\n"
+        "B000004,Aster Marine Private Limited,IN,Bengaluru,,,\n",
         encoding="utf-8",
     )
     command = [str(run), a.name, b.name, out.name]
     subprocess.run(command, cwd=tmp_path, env=env, check=True)
     with out.open(encoding="utf-8", newline="") as file:
-        assert list(csv.reader(file)) == [["A000001", "B000001"], ["A000001", "B000002"]]
+        assert list(csv.reader(file)) == [
+            ["A000001", "B000001"], ["A000001", "B000002"], ["A000003", "B000004"]
+        ]
 
     previous = out.read_bytes()
     b.write_text(header + "B000001,Malformed row\n", encoding="utf-8")
-    failed = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+    failed = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
     assert failed.returncode != 0
     assert "b.csv: line 2: expected 7 fields" in failed.stderr
     assert out.read_bytes() == previous

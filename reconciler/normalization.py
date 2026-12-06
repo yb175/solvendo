@@ -46,25 +46,43 @@ _SUFFIXES = {
     alias: form for form, aliases in _LEGAL_FORMS.items() for alias in (form, *aliases)
 }
 _MAX_SUFFIX_WORDS = max(len(suffix.split()) for suffix in _SUFFIXES)
+_LOCAL_SUFFIXES = {
+    ("IN", "p ltd"): "private limited",
+    ("SG", "pet ltd"): "pte ltd",
+}
 
-# shortcut: only observed, jurisdiction-qualified aliases; expand with reviewed examples.
+# shortcut: expand only reviewed three-letter aliases; add new cities with evidence.
+_ALIAS_CITIES = {
+    "AE": ("abu dhabi", "dubai", "sharjah"),
+    "BR": ("belo horizonte", "curitiba", "rio de janeiro", "sao paulo"),
+    "DE": ("berlin", "dusseldorf", "frankfurt", "hamburg", "koln", "munchen", "stuttgart"),
+    "FR": ("lille", "lyon", "marseille", "nantes", "paris", "toulouse"),
+    "GB": ("birmingham", "bristol", "edinburgh", "glasgow", "leeds", "london",
+           "manchester", "sheffield"),
+    "IN": ("ahmedabad", "bengaluru", "chennai", "delhi", "hyderabad", "indore", "jaipur",
+           "kolkata", "mumbai", "pune", "surat"),
+    "JP": ("fukuoka", "nagoya", "osaka", "tokyo", "yokohama"),
+    "NL": ("amsterdam", "eindhoven", "rotterdam", "utrecht"),
+    "SG": ("singapore",),
+    "US": ("atlanta", "boston", "chicago", "dallas", "denver", "houston", "new york",
+           "phoenix", "seattle"),
+}
 _CITY_ALIASES = {
-    ("AE", "abu"): "abu dhabi",
-    ("AE", "dub"): "dubai",
-    ("AE", "sha"): "sharjah",
-    ("DE", "dus"): "dusseldorf",
-    ("DE", "kol"): "koln",
-    ("DE", "mun"): "munchen",
-    ("GB", "bir"): "birmingham",
-    ("GB", "gla"): "glasgow",
-    ("SG", "sin"): "singapore",
-    ("US", "chi"): "chicago",
-    ("US", "dal"): "dallas",
+    (country, city[:3]): city for country, cities in _ALIAS_CITIES.items() for city in cities
 }
 _MONTHS = {
     month: number
-    for number, month in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)
+    for number, month in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1
+    )
 }
+
+
+def expand_city_alias(city: str | None, jurisdiction: str | None) -> str | None:
+    """Expand a normalized city code only within a known jurisdiction."""
+    if city is not None and jurisdiction is not None and len(city) == 3:
+        return _CITY_ALIASES.get((jurisdiction, city), city)
+    return city
 
 
 def _text(value: str) -> str | None:
@@ -72,11 +90,12 @@ def _text(value: str) -> str | None:
     return " ".join(re.sub(r"[\W_]+", " ", value).split()) or None
 
 
-def _name(value: str) -> tuple[tuple[str, ...], str | None]:
+def _name(value: str, jurisdiction: str | None) -> tuple[tuple[str, ...], str | None]:
     text = _text(unicodedata.normalize("NFKC", value).replace("&", " and "))
     tokens = tuple(_NAME_WORDS.get(word, word) for word in (text or "").split())
     for size in range(min(len(tokens), _MAX_SUFFIX_WORDS), 0, -1):
-        legal_form = _SUFFIXES.get(" ".join(tokens[-size:]))
+        suffix = " ".join(tokens[-size:])
+        legal_form = _LOCAL_SUFFIXES.get((jurisdiction, suffix)) or _SUFFIXES.get(suffix)
         if legal_form:
             return tokens[:-size], legal_form
     return tokens, None
@@ -112,21 +131,21 @@ def _incorporation(value: str) -> tuple[int | None, tuple[date, ...]]:
 
 def normalize_record(raw: RawRecord) -> NormalizedRecord:
     """Return comparison-ready fields alongside the unchanged source record."""
-    tokens, legal_form = _name(raw.name)
-    core = " ".join(tokens) or None
-    full = " ".join(part for part in (core, legal_form) if part) or None
-
     country = raw.jurisdiction.strip()
     jurisdiction = country.upper() if re.fullmatch(r"[A-Za-z]{2}", country) else None
+    tokens, legal_form = _name(raw.name, jurisdiction)
+    core = " ".join(tokens) or None
+    full = " ".join(part for part in (core, legal_form) if part) or None
     city, address = _text(raw.city), _text(raw.address_line)
     street, separator, locality = raw.city.rpartition(",")
-    if (
-        separator and address and address == _text(locality)
-        and re.match(r"\s*[0-9]+\s+\S", street)
-    ):
-        city, address = address, city
-    if city and jurisdiction:
-        city = _CITY_ALIASES.get((jurisdiction, city), city)
+    if separator and re.match(r"\s*[0-9]+\s+\S", street):
+        locality_city = _text(locality)
+        if locality_city and (
+            address == locality_city
+            or (address is None and locality_city in _ALIAS_CITIES.get(jurisdiction or "", ()))
+        ):
+            city, address = locality_city, city
+    city = expand_city_alias(city, jurisdiction)
 
     year, dates = _incorporation(raw.incorporated)
     return NormalizedRecord(

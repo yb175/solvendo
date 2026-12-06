@@ -6,7 +6,7 @@ from enum import Enum, auto
 from rapidfuzz.distance import Levenshtein
 from rapidfuzz.fuzz import ratio, token_sort_ratio
 
-from reconciler.normalization import NormalizedRecord
+from reconciler.normalization import NormalizedRecord, expand_city_alias
 
 
 class Comparison(Enum):
@@ -64,6 +64,14 @@ def compare_records(a: NormalizedRecord, b: NormalizedRecord) -> PairFeatures:
         core_score = Levenshtein.normalized_similarity(a.core_name, b.core_name)
         token_score = token_sort_ratio(a.core_name, b.core_name) / 100
 
+    city = _compare_values(a.city, b.city)
+    if city is Comparison.CONFLICT:
+        # Use the other side's country only to interpret an otherwise ambiguous code.
+        if a.jurisdiction is None and b.jurisdiction is not None:
+            city = _compare_values(expand_city_alias(a.city, b.jurisdiction), b.city)
+        elif b.jurisdiction is None and a.jurisdiction is not None:
+            city = _compare_values(a.city, expand_city_alias(b.city, a.jurisdiction))
+
     address = _compare_values(a.address, b.address)
     address_score = None
     if a.address is not None and b.address is not None:
@@ -80,7 +88,7 @@ def compare_records(a: NormalizedRecord, b: NormalizedRecord) -> PairFeatures:
         token_similarity=token_score,
         jurisdiction=_compare_values(a.jurisdiction, b.jurisdiction),
         legal_form=_compare_values(a.legal_form, b.legal_form),
-        city=_compare_values(a.city, b.city),
+        city=city,
         address=address,
         address_similarity=address_score,
         incorporated=_compare_dates(a, b),
