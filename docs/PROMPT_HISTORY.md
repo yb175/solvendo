@@ -201,3 +201,19 @@ A000001,Ravan Metals Co Ltd,JP,"34 Compound, Osaka",Osaka,08/06/1986,A56720342
 The test checks that the entire raw record, including `A56720342`, is unchanged and that the normalized name, location, and dates match the expected values.
 
 **Verified:** All 21 normalization tests passed. This checks normalization only; it does not decide whether any two records match.
+
+## User
+
+lets move to next PR
+
+## Assistant
+
+I’ll implement PR 3 with all four retrieval paths and test that overlapping hits are deduplicated without losing additional candidates. Then I’ll measure candidate volume on the full registers and recall on the sample key.
+
+## Assistant
+
+Implemented PR 3 locally in [`reconciler/indexing.py`](reconciler/indexing.py). All four retrieval paths remain enabled: exact names, distinctive tokens, character trigrams, and metadata. Their results are deduplicated without stopping after an exact hit.
+
+**Verified:** All 41 tests passed. The unrestricted run timed out, so the baseline skips token and trigram postings longer than 150 B records. On one CPU core, index construction took 0.88 seconds and retrieval took 1.95 seconds. It returned 6.07 million candidate pairs and recovered 1,577 of 1,649 labeled links (95.63%), 27 fewer than unrestricted retrieval would recover.
+
+The [PR 3 results](docs/06-candidate-search-results.md) show what each path contributes. Scoring those candidates and meeting the 90-second end-to-end limit remain unverified. No PR was opened.
