@@ -1,0 +1,5 @@
+{
+  "expected_correct": 29,
+  "expected_brier": 0.04612,
+  "how_you_measured": "I summed the 30 submitted confidences to get 29.26 expected correct answers and rounded to 29. I split each claim's remaining probability equally between the other two verdicts and averaged the expected Brier loss under those probabilities. This is an estimate from my forecasts, not a score measured against official labels."
+}

@@ -1,0 +1,6 @@
+{
+  "expected_precision": 0.995,
+  "expected_recall": 0.8526,
+  "expected_f1": 0.9184,
+  "how_you_measured": "I compared the predicted pairs with the provided sample key for 2,500 Register A records and calculated precision, recall, and F1. I also used that sample to tune the matcher, so these are development-set estimates rather than scores on independent held-out data."
+}
