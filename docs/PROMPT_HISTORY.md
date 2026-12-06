@@ -156,3 +156,48 @@ Implemented PR 1 locally. [`reconciler/loader.py`](reconciler/loader.py) reads b
 **Verified:** All 12 pytest tests passed, including the two-file integration test. The loader also read all 50,000 rows from each supplied register.
 
 No runtime dependencies were added. No PR was opened; normalization and matching remain out of scope.
+
+## User
+
+lets move to next PR
+
+## Assistant
+
+I’ll implement PR 2 only: normalize names, locations, and incorporation dates without changing the raw records. The tests will cover ambiguous dates, legal suffixes, and suspected city/address swaps, including records loaded from CSV.
+
+## Verification correction
+
+The first full-register check used incorrect expected full-date totals. I corrected them to the sums of the valid date-format counts in `docs/02-EDA.md` and reran the check successfully.
+
+## Assistant
+
+Implemented PR 2 locally in [`reconciler/normalization.py`](reconciler/normalization.py). It standardizes names and legal suffixes, handles known city abbreviations and likely city/address swaps, and preserves both valid interpretations of ambiguous dates. Raw values, including registry references, remain unchanged.
+
+**Verified:** All 33 tests passed, including the CSV-to-normalization integration test. All 100,000 source records normalized successfully, and the date counts matched the EDA totals.
+
+City aliases are intentionally limited. Candidate search remains for PR 3; no PR was opened.
+
+## User
+
+give the dry run with the test case of normalization
+
+## Assistant
+
+Here’s a dry run of `test_normalizes_a_record_loaded_from_csv` in [`tests/test_normalization.py`](tests/test_normalization.py).
+
+**Input CSV row** (the address is quoted so its comma stays inside the `city` field):
+
+```csv
+A000001,Ravan Metals Co Ltd,JP,"34 Compound, Osaka",Osaka,08/06/1986,A56720342
+```
+
+| Step | What happens | Result |
+|---|---|---|
+| 1. Load the CSV | The loader reads the fields exactly as written. | Raw city is `34 Compound, Osaka`; raw address is `Osaka`. |
+| 2. Normalize the name | Lowercase the name and recognize `Co Ltd` as a trailing legal form. | Full: `ravan metals co ltd`; core: `ravan metals`; legal form: `co ltd`; tokens: `("ravan", "metals")`. |
+| 3. Normalize the location | The city looks like a numbered address, and its final segment, `Osaka`, equals the address field. Swap the **normalized** fields only. | Jurisdiction: `JP`; city: `osaka`; address: `34 compound osaka`. |
+| 4. Parse the date | `08/06/1986` is valid both month-first and day-first, so keep both interpretations. | Year: `1986`; possible dates: `1986-06-08` and `1986-08-06`. |
+
+The test checks that the entire raw record, including `A56720342`, is unchanged and that the normalized name, location, and dates match the expected values.
+
+**Verified:** All 21 normalization tests passed. This checks normalization only; it does not decide whether any two records match.
