@@ -260,3 +260,31 @@ The low core-name score and perfect token score aren't contradictory: one is sen
 **Now flip the example:** `Acme Ltd` and `Acme Limited` score **1.000 on all three name features**. But if one is in London, GB, incorporated in 2001, and the other is in Berlin, DE, incorporated in 2012, the city, jurisdiction, and incorporation features all report `CONFLICT`.
 
 I ran both examples against the current code. There’s no weighted average, threshold, or match decision yet; combining this evidence is PR 5.
+
+## User
+
+let's implement next PR
+
+## Assistant
+
+I’ll implement PR 5 with a baseline match rule, the `run.sh` entry point, and unit and end-to-end tests. I’ll evaluate the baseline against the sample key separately; the runtime command won’t read labels.
+
+## Assistant
+
+Implemented PR 5 locally. [`run.sh`](run.sh) now reads both registers and writes unique, headerless match pairs. The baseline classifier supports zero, one, or multiple matches per A record and does not read the sample key.
+
+- **Tests:** All 63 passed, including the CLI integration test.
+- **Full run:** 52.78 seconds on one CPU core with networking disabled. The format checker accepted all 25,731 output pairs.
+- **Sample-key results:** 99.62% precision and 80.35% recall. Of 324 missed labeled links, 72 were never retrieved and 252 were rejected by the classifier.
+
+The [PR 5 write-up](docs/08-match-classification.md) documents the decision rules and examples of errors. These are development results, not unseen accuracy. Clean-machine verification remains for PR 6; no PR was opened.
+
+## User
+
+we have not implemented verifier script right ?
+
+## Assistant
+
+Right. We haven’t implemented a standalone verifier that compares `matches.csv` against `sample_key.csv` and reports precision, recall, and false positives/negatives. The PR 5 metrics came from a one-off command.
+
+The supplied [`dataset/check_format.py`](dataset/check_format.py) only checks output format. [`scripts/measure_candidates.py`](scripts/measure_candidates.py) measures candidate retrieval, not the final predictions. A reusable verifier fits PR 6 and should stay separate from `run.sh`.
