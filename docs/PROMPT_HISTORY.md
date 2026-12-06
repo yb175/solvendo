@@ -1,0 +1,142 @@
+## User
+
+read the @docs/01-problem-statement.md 
+
+outof scope : matching solution, propose a system architecture, select matching algorithms or finalise any libraries yet.
+I want to understand:
+
+The dataset structure, size, and purpose of each column.
+
+Missing values, unique values, and duplicate records.
+
+Variations in company names, abbreviations, and legal suffixes.
+
+Different date formats and inconsistencies in cities and addresses.
+
+Examples of matching records and how their fields differ.
+
+Examples of similar-looking companies that are actually different.
+
+How often individual fields agree or disagree between matching records.
+
+How many records have one match, multiple matches, or no match.
+
+Any unusual patterns or potential data leakage risks.
+Support your findings with actual statistics and examples from the dataset. Clearly mention what is confirmed and what is still uncertain.
+
+Save the findings in docs/EDA.md.
+
+You can write temporary scripts for data analysis, but do not design or implement the matching solution yet. The goal is to understand the problem and the dataset first.
+
+## Assistant
+
+Saved the analysis in [docs/EDA.md](docs/EDA.md). It covers both 50,000-row registers and separates full-dataset statistics from findings based on the sample key.
+
+- Of the 2,500 labeled A records, 1,514 have one match, 66 have multiple matches, and 920 are labeled unmatched. The other 47,500 A records have unknown match counts.
+- Only 16.47% of labeled pairs with both names present agree exactly. Eight cross-register pairs have identical names despite the A record being labeled unmatched.
+- Both registers mix day-first and month-first dates. All 142 labeled matches with references on both sides share the same reference digits, but whether that pattern holds on unseen data is unknown.
+
+I checked that the date and field-agreement tables reconcile to their totals. No matching solution was designed or implemented.
+
+## User
+
+I have proposed the system design I would be using python and fuzzy search 
+- would it be able to give the desired result ? 
+- is there something we can do better ?
+
+## Assistant
+
+**Yes, Python and RapidFuzz are a reasonable starting point. Fuzzy name search alone is not enough.** Your [system design](docs/04-system-design.md) already makes the right distinction: indexes find plausible candidates, then names and other fields provide evidence for accepting or rejecting each pair. Comparing all 2.5 billion pairs is not a viable plan for the 90-second, single-core limit. Whether the indexed version is fast and accurate enough is still unverified.
+
+I’d improve the plan in three places:
+
+1. **Build fewer indexes first.** Start with exact normalized names, postings for rare name tokens, and exact full addresses as a recovery path. Add trigrams or more metadata keys only if they recover enough missed pairs to justify the extra work. In particular, `(country, city, year)` is too fragile as the only fallback: fields can be missing, and cities can be abbreviated or misplaced. Measure candidate recall (how many labeled links make it to scoring), candidate counts per row, and which links each index uniquely recovers.
+2. **Score evidence, not just similarity.** Keep your distinction between unknown and conflicting values. The key includes identical-name nonmatches and a positive pair with radically different names but the same full address. Neither name nor address should decide a pair on its own. Keep the option to return zero or several matches rather than forcing a best match. I’d also keep reference digits out of the baseline while their provenance is unclear.
+3. **Measure quality and runtime separately.** Use the supplied key for development diagnostics: pair precision and recall on labeled A rows, plus false positives on the 920 labeled no-match rows. Use independent labels for a final accuracy claim; the key already informed this design. Benchmark the entire `run.sh` on one core with networking disabled, and verify dependency installation separately: a lockfile pins RapidFuzz but does not make it available offline.
+
+I’d keep Python and test that smaller baseline before expanding the design or switching languages. No implementation or benchmarks were run in this review.
+
+## User
+
+I don't agree on reducing index give me the detailed reasoning
+
+## Assistant
+
+**I’d keep all four indexes in the design.** My earlier recommendation was about the order in which to validate them, not an argument that fewer indexes will give better results. I don’t have measurements that justify removing any of them.
+
+### Why all four are defensible
+
+| Index | What it can recover | What to watch |
+|---|---|---|
+| Exact normalized name | Case, punctuation, and legal-form variations handled by normalization. It’s a cheap lookup and a useful baseline. | An exact hit isn’t necessarily the right company. The key contains exact-name nonmatches, and finding one candidate doesn’t mean there aren’t others. |
+| Distinctive tokens | Names where a distinctive word survives even though another word is abbreviated, reworded, or added. | A typo in the distinctive word can lose the lookup. Common tokens can pull in many unrelated rows. |
+| Character trigrams | Names where spelling or spacing changes break a token lookup but leave useful character fragments. | This is the path I’d measure most closely: common fragments can return long lists, and the same candidate can be retrieved by many trigrams. |
+| Supporting metadata | Records with blank or radically different names. `A000930`–`B034658` is a labeled example with very different names and the same full address. | A `(country, city, year)` key needs all three fields to be usable. That example has no A city or year and no B jurisdiction, so the composite key would miss it; the separate address lookup can retrieve it. |
+
+### What I was trying to avoid
+
+The expensive part isn’t necessarily **having** four indexes. It’s **scanning postings and scoring the resulting pairs**. If two indexes each return the same 20 B IDs, you only need to score 20 pairs after deduplication. If a broad trigram lookup adds 1,000 new IDs for an A row, those are up to 1,000 additional pairs to score. And even an index that adds few new IDs can cost time if it repeatedly scans long postings. Those are illustrative counts, not benchmark results.
+
+There’s also a reason **not** to stop after the first good-looking hit: the key has 66 A records with multiple labeled matches. An exact name hit can coexist with a second match reachable only through another index. So I’d union and deduplicate candidates across paths rather than treat trigrams or metadata as a fallback used only when exact lookup returns nothing.
+
+### How I’d decide whether to narrow an index
+
+Start with all four. On the full 50,000-row inputs, measure build time, lookup time, postings scanned, and unique pairs sent to scoring. Report median, 95th percentile, and maximum candidates per A row; the average can hide expensive cases. On the labeled sample, measure candidate recall for the union, then disable one index at a time and see which labeled pairs disappear and how much runtime changes. Also inspect recall for blank names and for A rows with multiple matches, where a small overall change can hide an important failure.
+
+If the four-index version stays under 90 seconds end to end on one core and the extra paths recover useful matches, keep them. If it misses the budget, narrow the specific lookup causing the cost before removing an entire retrieval path. The sample key can show what each path recovers **on inspected labels**, not prove its value on unseen data. No benchmarks or implementation changes were made.
+
+## User
+
+and now can we code ?
+
+## Assistant
+
+Yes. The design is ready to implement in stages, **keeping all four indexes**.
+
+I’d start with candidate retrieval: load and normalize both registers, build the exact-name, distinctive-token, trigram, and metadata indexes, then union and deduplicate their results. Add tests for missing fields and for a record with multiple candidates. Run it on both full registers to measure candidate volume and single-core runtime, and use the sample key separately to see which labeled links each index recovers.
+
+That gives us evidence before we set scoring thresholds. No implementation yet—shall I start with that first slice?
+
+## User
+
+instead of shipping everything at once I wanted to split this in small reviewable PRs 
+1. Data Ingestion 
+2. Data normalization 
+3. Candidate Search 
+4. feature extraction 
+5. Match classification 
+6. Tests hardning and validation 
+
+one thing to note the unit and integration tests should be included for each package while implementing the PR
+
+## Assistant
+
+Agreed. Let’s use six sequential PRs. **Each PR ships its own unit and integration tests**; PR 6 checks the completed system rather than filling in missing tests.
+
+| PR | Scope | What its tests should prove |
+|---|---|---|
+| 1. Data ingestion | Read and validate both CSVs, preserving raw values. | Quoted commas and blanks load correctly; malformed rows, missing columns, and invalid or duplicate IDs fail clearly. Integration: load two fixture files through the ingestion entry point. |
+| 2. Data normalization | Normalize fields while retaining raw values. | Name variants, ambiguous dates, and missing values are handled correctly. Integration: load raw CSV fixtures and verify their normalized records. |
+| 3. Candidate search | Keep all four retrieval paths; union and deduplicate candidates. | Each path can retrieve a candidate, overlapping hits are deduplicated, and one A row can retain multiple B candidates. Integration: retrieve candidates from normalized CSV fixtures. |
+| 4. Feature extraction | Compare candidate pairs without deciding matches. | Agreement, compatibility, conflict, and missing evidence stay distinct. Integration: extract features from actual candidates produced by PR 3. |
+| 5. Match classification | Decide which pairs to accept and wire up `run.sh` and headerless output. | Accept and reject cases, zero or multiple matches, and no duplicate pairs. Integration: run the CLI on fixtures and assert the exact output. |
+| 6. Hardening and validation | Verify the complete submission under assessment constraints. | Run end to end on a clean offline Linux environment, measure full-input runtime on one core, and report accuracy separately from runtime. Treat the inspected sample key as a development diagnostic. |
+
+I’d keep PR 1 strictly to the CSV reader and its tests—no normalization or matching dependencies. No implementation started yet.
+
+## User
+
+generate the implementation plan in the 05-pr-plan.md and explain what would be implemented in each PR
+
+## Assistant
+
+Created [docs/05-pr-plan.md](docs/05-pr-plan.md). It defines what each PR delivers and the unit and integration tests it must include:
+
+1. **Data ingestion:** Read and validate both CSVs without changing raw values.
+2. **Data normalization:** Standardize names, locations, and dates while preserving originals and date ambiguity.
+3. **Candidate search:** Build all four retrieval paths, deduplicate candidates, and measure what each path recovers and costs.
+4. **Feature extraction:** Compare candidate pairs without deciding matches.
+5. **Match classification:** Accept or reject pairs, support multiple matches, and deliver `run.sh` with headerless output.
+6. **Hardening and validation:** Add regression coverage and verify offline execution and the 90-second single-core limit.
+
+PR 6 validates the complete system; it does not defer testing from earlier PRs. No application code was changed or benchmarks run.
