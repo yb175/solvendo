@@ -217,3 +217,46 @@ Implemented PR 3 locally in [`reconciler/indexing.py`](reconciler/indexing.py). 
 **Verified:** All 41 tests passed. The unrestricted run timed out, so the baseline skips token and trigram postings longer than 150 B records. On one CPU core, index construction took 0.88 seconds and retrieval took 1.95 seconds. It returned 6.07 million candidate pairs and recovered 1,577 of 1,649 labeled links (95.63%), 27 fewer than unrestricted retrieval would recover.
 
 The [PR 3 results](docs/06-candidate-search-results.md) show what each path contributes. Scoring those candidates and meeting the 90-second end-to-end limit remain unverified. No PR was opened.
+
+## User
+
+lets move to the next PR
+
+## Assistant
+
+I’ll implement PR 4: extract comparison features for candidate pairs without accepting or rejecting any matches. I’ll add unit and pipeline integration tests and verify that the pinned RapidFuzz dependency installs from a local wheel.
+
+## Assistant
+
+Implemented PR 4 locally in [`reconciler/similarity.py`](reconciler/similarity.py). It extracts name and address similarity scores and distinguishes agreement, compatibility, conflict, and missing evidence. It does not decide which pairs match.
+
+**Verified:** All 53 tests passed. The pinned RapidFuzz wheel installed with networking disabled on CPython 3.12, x86-64 Linux. On one core, the pipeline through feature extraction processed all 6.07 million candidate pairs in **41.94 seconds**.
+
+See [PR 4 results and offline setup](docs/07-feature-extraction.md). That timing excludes classification and output, so the final 90-second limit is still unverified. No PR was opened.
+
+## User
+
+explain with dry run how we are scoring on the basis of simmilarity
+
+## Assistant
+
+**PR 4 scores individual fields, not the match itself.** Once candidate search retrieves a B record, [`compare_records`](reconciler/similarity.py) compares the normalized A and B records. Similarity scores range from 0 to 1; missing input gives `None`, not `0`.
+
+### Dry run: `Acme Metals Ltd` vs. `Metals Acme Ltd`
+
+The normalized full names are `acme metals limited` and `metals acme limited`. Their core names drop the legal suffix: `acme metals` and `metals acme`.
+
+| Feature | Actual result | Why |
+|---|---:|---|
+| Full-name similarity | **0.737** | RapidFuzz compares the full strings in order. The shared `limited` suffix helps, but the reordered words reduce the score. |
+| Core-name similarity | **0.091** | Levenshtein measures character edits, not word moves. Reordering these words takes 10 edits across strings of length 11, so the score is `1 − 10/11`. |
+| Token similarity | **1.000** | Sorting the core-name words turns both strings into `acme metals`. |
+| Jurisdiction, city, legal form | `AGREEMENT` | Both say `GB`, `London`, and `limited` after normalization. |
+| Address | `AGREEMENT`, score **1.000** | Both say `9 Wharf`. |
+| Incorporation | `COMPATIBLE` | `2001` and `2001-12-31` agree on the year, but only one specifies the day. |
+
+The low core-name score and perfect token score aren't contradictory: one is sensitive to word order, and the other intentionally ignores it.
+
+**Now flip the example:** `Acme Ltd` and `Acme Limited` score **1.000 on all three name features**. But if one is in London, GB, incorporated in 2001, and the other is in Berlin, DE, incorporated in 2012, the city, jurisdiction, and incorporation features all report `CONFLICT`.
+
+I ran both examples against the current code. There’s no weighted average, threshold, or match decision yet; combining this evidence is PR 5.

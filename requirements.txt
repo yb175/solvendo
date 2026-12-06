@@ -1,0 +1,2 @@
+RapidFuzz==3.14.6 \
+    --hash=sha256:0debb5f43662ea84d2f0228a0c7407ff647f9c3d13f3b692efff0cde46eebce0
