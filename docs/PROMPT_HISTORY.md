@@ -288,3 +288,27 @@ we have not implemented verifier script right ?
 Right. We haven’t implemented a standalone verifier that compares `matches.csv` against `sample_key.csv` and reports precision, recall, and false positives/negatives. The PR 5 metrics came from a one-off command.
 
 The supplied [`dataset/check_format.py`](dataset/check_format.py) only checks output format. [`scripts/measure_candidates.py`](scripts/measure_candidates.py) measures candidate retrieval, not the final predictions. A reusable verifier fits PR 6 and should stay separate from `run.sh`.
+
+## User
+
+lets move to next PR
+
+## Assistant
+
+I’ll implement PR 6 with a standalone sample-key verifier and tests, then run the submission in a fresh Linux container with networking disabled and one CPU available. The verifier will stay separate from `run.sh`.
+
+## Verification correction
+
+Ruff initially flagged import ordering in the two new Python files. I corrected the imports and reran Ruff and pytest successfully.
+
+## Assistant
+
+Implemented PR 6 locally. The [standalone verifier](scripts/verify_matches.py) reports precision, recall, and examples of false positives and missed matches. It excludes predictions for unlabeled A records and stays separate from `run.sh`.
+
+```sh
+python3 scripts/verify_matches.py matches.csv dataset/sample_key.csv
+```
+
+**Verified:** All 71 tests passed. In a fresh Linux container with networking disabled and one CPU available, the submission installed from the bundled wheel and processed both full registers in **52.62 seconds**, below the 90-second limit. The runtime container had no sample key.
+
+The separate verifier reproduced **99.62% precision** and **80.35% recall** on the supplied sample. See [offline setup](SETUP.md) and [validation results](docs/09-validation.md). Matching rules were unchanged; unseen accuracy remains unverified. No PR was opened.
