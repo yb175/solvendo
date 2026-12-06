@@ -140,3 +140,19 @@ Created [docs/05-pr-plan.md](docs/05-pr-plan.md). It defines what each PR delive
 6. **Hardening and validation:** Add regression coverage and verify offline execution and the 90-second single-core limit.
 
 PR 6 validates the complete system; it does not defer testing from earlier PRs. No application code was changed or benchmarks run.
+
+## User
+
+less go with the PR1
+
+## Assistant
+
+I’ll implement PR 1 only: a standard-library CSV loader that preserves raw field values, plus pytest unit and integration tests. I’ll also verify that it loads all 50,000 rows from each supplied register.
+
+## Assistant
+
+Implemented PR 1 locally. [`reconciler/loader.py`](reconciler/loader.py) reads both CSV registers without changing field values. It validates headers, row widths, and register-specific IDs, and rejects duplicate IDs with file and line context.
+
+**Verified:** All 12 pytest tests passed, including the two-file integration test. The loader also read all 50,000 rows from each supplied register.
+
+No runtime dependencies were added. No PR was opened; normalization and matching remain out of scope.
